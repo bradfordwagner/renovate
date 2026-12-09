@@ -51,8 +51,20 @@ gh issue list -R "$r" --author 'bradfordwagner-renovate[bot]' --state open --jso
 
 ## 3. Report
 
-One line per PR, ranked with majors and failures first: `repo#n`, update type, verdict (merge / hold / close), and
-the one piece of evidence behind it. Then list any dashboard items waiting for approval.
+Sort every PR into one of two groups, then list dashboard items waiting for approval.
+
+**Low-hanging fruit.** A PR belongs here only if all of these hold:
+- patch or minor, no `major` label;
+- `statusCheckRollup` fully green, or no CI in the repo and the static checks from step 2 pass;
+- release notes for the whole range show no breaking changes, removals, deprecations or minimum-version bumps;
+- no cluster impact: not a minor or major chart or app bump in `k8s-deployments`.
+
+**Major or breaking.** Everything else, in this order: majors, breaking changes in the notes, failing checks,
+changes that need a deploy test, then gaps (a check that could not run).
+
+One line per PR in each group: `repo#n`, update type, verdict (merge / hold / close), and the one piece of evidence
+behind it. For each PR in the second group, say why it is not low-hanging fruit. Finish by offering to start one
+`renovate-merger` agent per repo for the low-hanging group only. Do not start them without approval.
 
 ## 4. Act only on explicit approval
 
