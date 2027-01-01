@@ -17,6 +17,19 @@ branches and PRs of every repo processed.
 Each run also sets `delete_branch_on_merge` on the repos it processes: all of `repositories`, or only the dispatched
 `repository` (separate job; needs the App's Administration permission set to read and write).
 
+Each run also requires approval for every outside contributor's fork PR workflows (`all_external_contributors`) on the
+repos that use the self-hosted runners (job `runner-fork-approval`). That list is `repos` in
+`charts/arc-runners/values-cicd.yaml` of `k8s-deployments`, read on every run, so those repos need no entry in
+`config.js`. A dispatch with `repository` covers that repo only, and only if it is on the list. Private and archived
+repos are skipped, and a repo taken off the list keeps the policy.
+
+The nightly run can come hours after a repo gets its runners. Before adding a public repo to the list, or right after
+making a listed one public or unarchiving it, lock it down yourself. This runs nothing else:
+
+```sh
+gh workflow run renovate.yaml -R bradfordwagner/renovate -f runner_repository=bradfordwagner/<repo>
+```
+
 Start a run early with `gh workflow run renovate.yaml -R bradfordwagner/renovate`.
 
 ## Opting a repo in
