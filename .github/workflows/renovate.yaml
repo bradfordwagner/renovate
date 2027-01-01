@@ -14,7 +14,7 @@ on:
         required: false
         default: ""
       runner_repository:
-        description: "Only lock down fork PR approval on this repo (owner/name), before it joins the runner list; nothing else runs"
+        description: "Only lock down fork PR approval on this public repo (owner/name), before it joins the runner list; nothing else runs. The name shows in the public run"
         required: false
         default: ""
 
@@ -115,6 +115,7 @@ jobs:
   # A fork's PR can target the self-hosted runners' label, so every public repo that has them must require approval
   # for all outside contributors. The runner list lives in k8s-deployments, which is private, while these logs are
   # public: print a repo's name only once GitHub says the repo is public, and keep the list out of env and outputs.
+  # A name given as a dispatch input is public regardless: GitHub shows it in the run's title and env.
   runner-fork-approval:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -169,7 +170,7 @@ jobs:
             fi
           fi
 
-          status=0 hidden=0 unknown=0
+          status=0 hidden=0 unknown=0 skipped=0
           while read -r repo; do
             [ -n "$repo" ] || continue
             if ! kind=$(gh api "repos/$repo" -q 'if .visibility != "public" then "hidden" elif .archived then "archived" else "public" end' 2> /dev/null); then
@@ -177,8 +178,8 @@ jobs:
             fi
             case "$kind" in
               # GitHub has no such policy for private repos
-              hidden) hidden=$((hidden + 1)); continue ;;
-              archived) echo "$repo: archived, skipped"; continue ;;
+              hidden) hidden=$((hidden + 1)); skipped=$((skipped + 1)); continue ;;
+              archived) echo "$repo: archived, skipped"; skipped=$((skipped + 1)); continue ;;
             esac
             api="repos/$repo/actions/permissions/fork-pr-contributor-approval"
             if ! current=$(gh api "$api" -q .approval_policy); then
@@ -194,4 +195,8 @@ jobs:
           done <<< "$repos"
           [ "$hidden" -eq 0 ] || echo "private repos skipped: $hidden"
           [ "$unknown" -eq 0 ] || echo "repos that could not be looked up (names withheld): $unknown"
+          # skipping is fine for a list, but a dispatch for one repo must not pass without locking it down
+          if [ -n "$RUNNER_REPOSITORY" ] && [ "$skipped" -gt 0 ]; then
+            echo "nothing was locked down; run this again once the repo is public and not archived"; status=1
+          fi
           exit "$status"

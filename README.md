@@ -24,7 +24,8 @@ repos that use the self-hosted runners (job `runner-fork-approval`). That list i
 repos are skipped, and a repo taken off the list keeps the policy.
 
 The nightly run can come hours after a repo gets its runners. Before adding a public repo to the list, or right after
-making a listed one public or unarchiving it, lock it down yourself. This runs nothing else:
+making a listed one public or unarchiving it, lock it down yourself. This runs nothing else, and fails if the repo is
+still private or archived. The run shows the repo's name publicly, so do not use it on a private repo:
 
 ```sh
 gh workflow run renovate.yaml -R bradfordwagner/renovate -f runner_repository=bradfordwagner/<repo>
