@@ -1,6 +1,6 @@
 name: renovate
 
-run-name: renovate ${{ inputs.repository || 'all' }}
+run-name: renovate ${{ inputs.runner_repository || inputs.repository || 'all' }}
 
 on:
   schedule:
@@ -13,12 +13,18 @@ on:
         description: "Only process this repo (owner/name); empty processes every repo in config.js"
         required: false
         default: ""
+      runner_repository:
+        description: "Only lock down fork PR approval on this public repo (owner/name), before it joins the runner list; nothing else runs. The name shows in the public run"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   repos:
+    # the jobs that need this one are skipped with it
+    if: ${{ !inputs.runner_repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -104,4 +110,93 @@ jobs:
               echo "$repo: update failed"; status=1
             fi
           done < <(node -p "JSON.parse(process.env.REPOS).join('\n')")
+          exit "$status"
+
+  # A fork's PR can target the self-hosted runners' label, so every public repo that has them must require approval
+  # for all outside contributors. The runner list lives in k8s-deployments, which is private, while these logs are
+  # public: print a repo's name only once GitHub says the repo is public, and keep the list out of env and outputs.
+  # A name given as a dispatch input is public regardless: GitHub shows it in the run's title and env.
+  runner-fork-approval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: mint token to read the runner list
+        id: list-token
+        if: ${{ !inputs.runner_repository }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: k8s-deployments
+          permission-contents: read
+      - name: mint admin token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-administration: write
+          permission-metadata: read
+      - name: require approval for all external contributors
+        env:
+          LIST_TOKEN: ${{ steps.list-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ inputs.repository }}
+          RUNNER_REPOSITORY: ${{ inputs.runner_repository }}
+        run: |
+          policy=all_external_contributors
+          if [ -n "$RUNNER_REPOSITORY" ]; then
+            name=${RUNNER_REPOSITORY#"$OWNER/"}
+            if [ "$OWNER/$name" != "$RUNNER_REPOSITORY" ] || ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$name" =~ ^\.+$ ]]; then
+              echo "runner_repository must be $OWNER/<name>"; exit 1
+            fi
+            repos=$RUNNER_REPOSITORY
+          else
+            if ! values=$(GH_TOKEN=$LIST_TOKEN gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$OWNER/k8s-deployments/contents/charts/arc-runners/values-cicd.yaml"); then
+              echo "could not read the runner list"; exit 1
+            fi
+            # an empty list is valid; a missing or malformed one is not
+            if ! json=$(yq -o=json '.' <<< "$values" 2> /dev/null) || ! repos=$(jq -er --arg owner "$OWNER" \
+              'if (.repos | type) == "array" and all(.repos[]; (.name | type) == "string" and .name != "")
+               then [.repos[] | $owner + "/" + .name] | join("\n") else error end' <<< "$json" 2> /dev/null); then
+              echo "could not parse the runner list"; exit 1
+            fi
+            if [ -n "$REPOSITORY" ]; then
+              repos=$(grep -ixF -- "$REPOSITORY" <<< "$repos" || true)
+            fi
+          fi
+
+          status=0 hidden=0 unknown=0 skipped=0
+          while read -r repo; do
+            [ -n "$repo" ] || continue
+            if ! kind=$(gh api "repos/$repo" -q 'if .visibility != "public" then "hidden" elif .archived then "archived" else "public" end' 2> /dev/null); then
+              unknown=$((unknown + 1)); status=1; continue
+            fi
+            case "$kind" in
+              # GitHub has no such policy for private repos
+              hidden) hidden=$((hidden + 1)); skipped=$((skipped + 1)); continue ;;
+              archived) echo "$repo: archived, skipped"; skipped=$((skipped + 1)); continue ;;
+            esac
+            api="repos/$repo/actions/permissions/fork-pr-contributor-approval"
+            if ! current=$(gh api "$api" -q .approval_policy); then
+              echo "$repo: lookup failed"; status=1; continue
+            fi
+            if [ "$current" = "$policy" ]; then
+              echo "$repo: already $policy"
+            elif gh api -X PUT "$api" -f approval_policy="$policy" --silent; then
+              echo "$repo: $current, now $policy"
+            else
+              echo "$repo: update failed, still $current"; status=1
+            fi
+          done <<< "$repos"
+          [ "$hidden" -eq 0 ] || echo "private repos skipped: $hidden"
+          [ "$unknown" -eq 0 ] || echo "repos that could not be looked up (names withheld): $unknown"
+          # skipping is fine for a list, but a dispatch for one repo must not pass without locking it down
+          if [ -n "$RUNNER_REPOSITORY" ] && [ "$skipped" -gt 0 ]; then
+            echo "nothing was locked down; run this again once the repo is public and not archived"; status=1
+          fi
           exit "$status"
